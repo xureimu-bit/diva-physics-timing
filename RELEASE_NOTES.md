@@ -1,3 +1,7 @@
+## 未发布
+
+- `physics.ini` 新增两个独立的启动开关：`[Runtime] LogEnabled=0` 禁止写入日志并保留旧文件；`ConfigHotReloadEnabled=0` 停止每 500 ms 定时重读。默认保持原样，修改开关后需重启游戏。关闭定时重读不会影响启动读取或 ReShade 的「应用并保存」。
+
 Diva Physics Timing 0.1.18（实验预发布）
 
 独立调节头发和裙子/服装的 20–60 Hz 物理频率，带分组开关、显示插值与可选发束平滑。附 ReShade 中文面板，可运行中应用并保存。

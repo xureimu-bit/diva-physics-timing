@@ -38,6 +38,8 @@ static uintptr_t base;
 static std::wstring configPath;
 static FILE* logfile;
 static std::mutex logMutex;
+static std::atomic<bool> loggingActive{false};
+static bool configHotReloadEnabled=true; // read once at startup on the DMM thread
 static std::atomic<uint64_t> frame{0},epoch{0};
 static std::atomic<int> timeAwareInterpolation{0};
 static std::atomic<int> physicsHz{30}; // legacy rate for unclassified/body blocks
@@ -93,8 +95,9 @@ static uint64_t elapsedUs(int64_t start,int64_t finish) {
 }
 
 static void log(const char* format,...) {
+    if(!loggingActive.load(std::memory_order_relaxed))return;
     std::lock_guard<std::mutex> lock(logMutex);
-    if(!logfile) return;
+    if(!logfile)return;
     std::fprintf(logfile,"[%llu] ",static_cast<unsigned long long>(GetTickCount64()));
     va_list args;va_start(args,format);std::vfprintf(logfile,format,args);va_end(args);
     std::fputc('\n',logfile);std::fflush(logfile);
@@ -1050,12 +1053,19 @@ static void readConfig() {
         ++epoch;log("RESAMPLE_ROOTS=%d (0=render-time native roots, 1=fixed-tick animation root samples)",resampling);
     }
 }
+static ULONGLONG configTime=0;
+static void refreshConfig(ULONGLONG now) {
+    const bool panelSaved=flushControlSettings();
+    if(physics_settings::shouldReadConfig(panelSaved,configHotReloadEnabled,now-configTime)) {
+        configTime=now;readConfig();
+    }
+}
 extern "C" __declspec(dllexport) void OnFrame() {
     ++frame;
-    static ULONGLONG configTime=0,statsTime=0;
     auto now=GetTickCount64();
-    if(flushControlSettings()||now-configTime>=500) { configTime=now;readConfig(); }
-    if(now-statsTime>=2000&&armed.load()) {
+    refreshConfig(now);
+    static ULONGLONG statsTime=0;
+    if(loggingActive.load(std::memory_order_relaxed)&&now-statsTime>=2000&&armed.load()) {
         if(rigidInputs.load())log("RIGID_STATS scopes=%llu skipped=%llu",
             static_cast<unsigned long long>(rigidScopes.exchange(0)),static_cast<unsigned long long>(rigidSkipped.exchange(0)));
         if(translationInputs.load())log("TRANSLATION_STATS scopes=%llu children=%llu colliders=%llu skipped=%llu",
@@ -1081,14 +1091,24 @@ extern "C" __declspec(dllexport) void OnFrame() {
             static_cast<unsigned long long>(rootsChangedLate.exchange(0)),static_cast<double>(rootLateShiftMax.exchange(0)),interpolateOsage.load(),nativeOutside.exchange(0),itemLockWaitUs.exchange(0),timeAwareInterpolation.load(),physicsHz.load());
     }
 }
+static bool configureRuntimeIO(const std::wstring& folder) {
+    configHotReloadEnabled=physics_settings::runtimeOptionEnabled(
+        GetPrivateProfileIntW(L"Runtime",L"ConfigHotReloadEnabled",1,configPath.c_str()));
+    if(!physics_settings::runtimeOptionEnabled(
+        GetPrivateProfileIntW(L"Runtime",L"LogEnabled",1,configPath.c_str())))return false;
+    std::lock_guard<std::mutex> lock(logMutex);
+    if(logfile)return false;
+    logfile=_wfsopen((folder+L"DivaPhysicsTiming.log").c_str(),L"w",_SH_DENYNO);
+    loggingActive.store(logfile!=nullptr,std::memory_order_relaxed);
+    return logfile!=nullptr;
+}
 extern "C" __declspec(dllexport) void Init() {
     if(armed.load()) return;
     wchar_t path[32768]{};GetModuleFileNameW(module,path,32768);
     std::wstring folder(path);folder.resize(folder.find_last_of(L"\\/")+1);
     configPath=folder+L"physics.ini";
-    logfile=_wfsopen((folder+L"DivaPhysicsTiming.log").c_str(),L"w",_SH_DENYNO);
+    if(configureRuntimeIO(folder))AddVectoredExceptionHandler(1,exceptionLog);
     log("Diva Physics Timing 0.1.18 adjustable hair/clothing cadence and ReShade controls; 30 Hz baseline retained");
-    AddVectoredExceptionHandler(1,exceptionLog);
     base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     auto nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
@@ -1130,6 +1150,7 @@ extern "C" __declspec(dllexport) void Init() {
         if(status!=MH_OK) { log("REFUSED: create hook RVA=%llx status=%d",static_cast<unsigned long long>(h.rva),status);MH_Uninitialize();return; }
     }
     readConfig();
+    configTime=GetTickCount64();
     status=MH_EnableHook(MH_ALL_HOOKS);
     if(status!=MH_OK) { log("REFUSED: enable hooks %d",status);MH_Uninitialize();return; }
     armed=true;log("ARMED: 14 validated hooks; Mode=%d; late presentation isolated from simulation; no shared owner-step writes",mode.load());
