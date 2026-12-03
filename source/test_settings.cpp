@@ -2,6 +2,73 @@
 #include <cstdlib>
 #include <thread>
 static void require(bool ok,const char* text){if(!ok){std::printf("FAIL %s\n",text);std::exit(1);}}
+static void testRuntimeIO(const wchar_t* directory) {
+    wchar_t temp[MAX_PATH]{};
+    require(GetTempFileNameW(directory,L"DPR",0,temp)!=0,"runtime test path allocated");
+    require(DeleteFileW(temp)&&CreateDirectoryW(temp,nullptr),"isolated runtime directory created");
+    const std::wstring folder=std::wstring(temp)+L"\\";
+    configPath=folder+L"physics.ini";
+    const std::wstring logPath=folder+L"DivaPhysicsTiming.log";
+    auto write=[](const wchar_t* section,const wchar_t* key,const wchar_t* value){
+        require(WritePrivateProfileStringW(section,key,value,configPath.c_str())!=0,"test INI write succeeded");
+    };
+
+    write(L"Runtime",L"LogEnabled",L"0");
+    write(L"Runtime",L"ConfigHotReloadEnabled",L"0");
+    write(L"Physics",L"HairHz",L"30");
+    require(!configureRuntimeIO(folder)&&!configHotReloadEnabled,"both runtime switches disabled");
+    log("disabled");
+    require(GetFileAttributesW(logPath.c_str())==INVALID_FILE_ATTRIBUTES,"disabled logging does not create a file");
+
+    FILE* existing=_wfsopen(logPath.c_str(),L"w",_SH_DENYNO);
+    require(existing!=nullptr,"pre-existing log created");
+    require(std::fputs("keep me",existing)>=0&&std::fclose(existing)==0,"existing log populated");
+    require(!configureRuntimeIO(folder),"logging disabled on startup with existing file");
+    log("still disabled");
+    existing=_wfsopen(logPath.c_str(),L"r",_SH_DENYNO);
+    require(existing!=nullptr,"existing log still available");
+    char line[80]{};
+    require(std::fgets(line,sizeof line,existing)!=nullptr&&std::strcmp(line,"keep me")==0,"existing log was neither truncated nor appended");
+    std::fclose(existing);
+
+    readConfig();
+    require(hairHz.load()==30,"startup configuration still read");
+    configTime=0;
+    write(L"Physics",L"HairHz",L"40");
+    refreshConfig(5000);
+    require(hairHz.load()==30&&configTime==0,"elapsed timer cannot reload INI when disabled");
+    physics_settings::Controls request;
+    request.hairHz=45;
+    require(DivaPhysicsSetControls(&request),"panel save queued with periodic reload off");
+    OnFrame();
+    require(hairHz.load()==45,"successful panel save still applies via DMM OnFrame");
+    require(GetPrivateProfileIntW(L"Physics",L"HairHz",0,configPath.c_str())==45,"panel save still persists");
+    require(GetPrivateProfileIntW(L"Runtime",L"ConfigHotReloadEnabled",1,configPath.c_str())==0,"panel save preserves runtime flags");
+    configTime=0;
+    write(L"Physics",L"HairHz",L"40");
+    refreshConfig(6000);
+    require(hairHz.load()==45,"panel save does not restart periodic polling");
+
+    write(L"Runtime",L"ConfigHotReloadEnabled",nullptr);
+    require(!configureRuntimeIO(folder)&&configHotReloadEnabled,"missing reload flag defaults on independently of logging");
+    refreshConfig(499);
+    require(hairHz.load()==45,"periodic reload waits until 500 ms");
+    refreshConfig(500);
+    require(hairHz.load()==40&&configTime==500,"default periodic reload picks up INI edits");
+    write(L"Runtime",L"ConfigHotReloadEnabled",L"0");
+    write(L"Runtime",L"LogEnabled",nullptr);
+    require(configureRuntimeIO(folder)&&!configHotReloadEnabled,"missing log flag defaults on independently of periodic reload");
+    log("expected marker");
+    require(std::fclose(logfile)==0,"enabled log closed");
+    logfile=nullptr;
+    loggingActive=false;
+    existing=_wfsopen(logPath.c_str(),L"r",_SH_DENYNO);
+    require(existing!=nullptr,"enabled log file available");
+    require(std::fgets(line,sizeof line,existing)!=nullptr&&std::strstr(line,"expected marker")!=nullptr,"enabled logging writes records");
+    std::fclose(existing);
+    require(DeleteFileW(logPath.c_str())&&DeleteFileW(configPath.c_str())&&RemoveDirectoryW(temp),"runtime test files cleaned up");
+    configPath.clear();
+}
 static float animationValue=.5f,deltaValue=1.f;
 static float fakeDelta(){return deltaValue;}
 static float fakeAnimation(){return animationValue;}
@@ -78,5 +145,6 @@ int main(){
     WritePrivateProfileStringW(L"Physics",L"HairHz",L"99",file);WritePrivateProfileStringW(L"Physics",L"ClothingHz",L"-5",file);readConfig();require(hairHz.load()==0&&clothingHz.load()==0,"invalid INI overrides inherit validated baseline");
     request={};require(DivaPhysicsSetControls(&request),"30 Hz default preset accepted");OnFrame();require(DivaPhysicsGetControls(&snapshot)&&snapshot.hairHz==30&&snapshot.clothingHz==30&&snapshot.hairSmoothing==0&&snapshot.mode==1,"default restoration hot-applies");
     DeleteFileW(file);configPath.clear();
-    std::puts("PASS: independent hair/osage-skirt/cloth/body cadence at varied render FPS; group switches, parent inheritance, pause, nested/concurrent delta isolation, display controls, queued API, persistence, bad input/save failure and default restoration");
+    testRuntimeIO(directory);
+    std::puts("PASS: independent hair/osage-skirt/cloth/body cadence at varied render FPS; group switches, parent inheritance, pause, nested/concurrent delta isolation, display controls, queued API, persistence, bad input/save failure, default restoration and startup I/O switches");
 }

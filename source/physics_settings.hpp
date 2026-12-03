@@ -3,6 +3,11 @@
 #include <cstring>
 #include <initializer_list>
 namespace physics_settings {
+// Startup options use 0 to opt out and keep legacy behavior otherwise.
+constexpr bool runtimeOptionEnabled(unsigned int value) { return value!=0; }
+constexpr bool shouldReadConfig(bool panelSaved,bool hotReloadEnabled,uint64_t elapsedMs) {
+    return panelSaved||(hotReloadEnabled&&elapsedMs>=500);
+}
 enum class Group { Other, Hair, Clothing };
 inline Group namedGroup(const char* name) {
     if(!name)return Group::Other;

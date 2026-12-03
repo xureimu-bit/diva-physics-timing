@@ -15,7 +15,7 @@
 3. 使用面板需要安装支持 addon 的 ReShade；已验证 **ReShade 6.8.0 / addon API 20**。将安装包中的 `DivaPhysicsControls.addon64` 放在游戏 EXE 所在目录，并确保该目录包含在 ReShade 的插件搜索路径中。
 4. 打开 ReShade 覆盖层，进入“插件”，展开 **Diva Physics Controls**。覆盖层按键由自己的 ReShade 设置决定。
 
-面板会查找固定的 `mods/Diva Physics Timing/DivaPhysicsTiming.dll`，请保留此文件夹名称。不装 ReShade 也可直接编辑模组目录内的 `physics.ini`，约 500 ms 重新读取，无需重启。
+面板会查找固定的 `mods/Diva Physics Timing/DivaPhysicsTiming.dll`，请保留此文件夹名称。不装 ReShade 也可直接编辑模组目录内的 `physics.ini`；默认约每 500 ms 重新读取一次 `[Physics]`。
 
 更新前备份 `physics.ini`。卸载时先在 DMM 取消勾选，退出游戏后删除模组文件夹及可选面板 addon。
 
@@ -50,6 +50,21 @@ ClothingInterpolation=1
 ```
 
 这是保留服装修正、头发使用原生物理的示例。完整默认配置在 [physics.ini](dist/mods/Diva%20Physics%20Timing/physics.ini)。缺少分组频率、设置 0 或越界值时，继承 `PhysicsHz`。面板只保存其对应的用户参数；历史诊断与实验输入修正选项不要随意修改。
+
+### 关闭日志或定时重读
+
+在 `physics.ini` 添加或修改以下设置，然后重启游戏。两个开关独立，缺省值都是 `1`（保持旧版行为）。
+
+```ini
+[Runtime]
+LogEnabled=0
+ConfigHotReloadEnabled=0
+```
+
+- `LogEnabled=0` 不创建或写入 `DivaPhysicsTiming.log`，也不会清空已有日志。排查兼容性问题时可恢复为 `1`。
+- `ConfigHotReloadEnabled=0` 跳过每 500 ms 的定时重读，启动时仍读取配置。ReShade「应用并保存」仍会保存并立即应用；它会主动读取一次 `[Physics]`。如果只手动改 INI、不用面板提交，就要重启才能生效。
+
+要确认卡顿是否与配置重读有关，请保持日志和其他设置不变，只对比 `ConfigHotReloadEnabled=1` 与 `0`。
 
 ## 实现与局限
 
