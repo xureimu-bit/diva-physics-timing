@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "physics_core.hpp"
 #include "physics_settings.hpp"
@@ -477,11 +478,10 @@ static bool attach(Block b,State& s) {
 static physics_settings::Group classifyGroup(Block b,bool cloth) {
     using physics_settings::Group;
     if(cloth)return Group::Clothing;
-    Group result=Group::Other;Block seen[16]{};unsigned count=0;
-    for(Block current=b;current&&count<16;) {
+    Group result=Group::Other;std::unordered_set<Block> seen;
+    for(Block current=b;current;) {
         if(!accessible(current+0x10,0x40))break;
-        for(unsigned i=0;i<count;++i)if(seen[i]==current)return Group::Other;
-        seen[count++]=current;
+        if(!seen.insert(current).second)return Group::Other;
         // An unclassified physical parent owns the body cadence too. Do not
         // retain a lower child's hair/clothing label in that case.
         result=Group::Other;

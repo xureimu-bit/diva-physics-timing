@@ -54,6 +54,17 @@ int main(){
     hairEnabled=1;at<Block>(hair.block.data(),0x48)=cloth.block.data();
     require(classifyGroup(child.block.data(),false)==Group::Clothing,"physical cloth ancestor still wins over hair labels");
     at<Block>(hair.block.data(),0x48)=nullptr;
+    // A root beyond the former 16-node limit still owns the entire chain.
+    std::vector<std::vector<unsigned char>> chain(20,std::vector<unsigned char>(0x58));
+    for(auto& node:chain) {
+        at<int>(node.data(),0x10)=1;
+        at<const char*>(node.data(),0x18)="c_tail_l_u_osg";
+    }
+    for(size_t i=1;i<chain.size();++i)at<Block>(chain[i-1].data(),0x48)=chain[i].data();
+    at<Block>(chain.back().data(),0x48)=body.block.data();
+    for(auto& node:chain)require(classifyGroup(node.data(),false)==Group::Other,"deep chains share body cadence");
+    at<Block>(chain.back().data(),0x48)=chain.front().data();
+    require(classifyGroup(chain.front().data(),false)==Group::Other,"long cycles terminate safely");
     for(auto pair:{std::pair<int,int>{40,30},{30,40},{45,25},{60,20}})for(int fps:{60,75,80,83,120,144,240}) {
         hairHz=pair.first;clothingHz=pair.second;hair.expectedPeriod=60.f/pair.first;skirt.expectedPeriod=cloth.expectedPeriod=60.f/pair.second;reset();animationValue=60.f/fps;
         for(int i=0;i<fps*2;++i){++frame;for(auto f:fixtures)hookItemCtrl(f->item.data());}
