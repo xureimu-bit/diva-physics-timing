@@ -45,6 +45,15 @@ int main(){
     for(const char* name:{"c_level_03_center_osg","c_belt01_osg","c_sleeve_l_osg","c_jacket_r_osg"})require(physics_settings::namedGroup(name)==Group::Clothing,"clothing names recognized");
     Fixture child("unknown_branch");at<Block>(child.block.data(),0x48)=hair.block.data();require(classifyGroup(child.block.data(),false)==Group::Hair,"unnamed physical branch inherits hair cadence");
     at<Block>(hair.block.data(),0x48)=child.block.data();require(classifyGroup(child.block.data(),false)==Group::Other,"cyclic parent graph falls back safely");at<Block>(hair.block.data(),0x48)=nullptr;
+    at<Block>(hair.block.data(),0x48)=body.block.data();
+    hairHz=40;hairEnabled=0;
+    require(classifyGroup(hair.block.data(),false)==Group::Other&&classifyGroup(child.block.data(),false)==Group::Other,
+        "body cadence wins over named hair descendants, even through multiple physical links");
+    auto& linked=decision(hair.block.data(),false);
+    require(!linked.bypass&&linked.period==2.f,"disabling hair leaves a body-owned physical chain on the active 30 Hz body cadence");
+    hairEnabled=1;at<Block>(hair.block.data(),0x48)=cloth.block.data();
+    require(classifyGroup(child.block.data(),false)==Group::Clothing,"physical cloth ancestor still wins over hair labels");
+    at<Block>(hair.block.data(),0x48)=nullptr;
     for(auto pair:{std::pair<int,int>{40,30},{30,40},{45,25},{60,20}})for(int fps:{60,75,80,83,120,144,240}) {
         hairHz=pair.first;clothingHz=pair.second;hair.expectedPeriod=60.f/pair.first;skirt.expectedPeriod=cloth.expectedPeriod=60.f/pair.second;reset();animationValue=60.f/fps;
         for(int i=0;i<fps*2;++i){++frame;for(auto f:fixtures)hookItemCtrl(f->item.data());}
@@ -77,6 +86,32 @@ int main(){
     request={};configPath=std::wstring(file)+L"\\missing.ini";require(DivaPhysicsSetControls(&request),"queued request does not perform IO");OnFrame();require(DivaPhysicsGetControls(&snapshot)&&snapshot.lastSaveError!=0&&snapshot.revision==previousRevision,"failed save reported without committed revision");configPath=file;
     WritePrivateProfileStringW(L"Physics",L"HairHz",L"99",file);WritePrivateProfileStringW(L"Physics",L"ClothingHz",L"-5",file);readConfig();require(hairHz.load()==0&&clothingHz.load()==0,"invalid INI overrides inherit validated baseline");
     request={};require(DivaPhysicsSetControls(&request),"30 Hz default preset accepted");OnFrame();require(DivaPhysicsGetControls(&snapshot)&&snapshot.hairHz==30&&snapshot.clothingHz==30&&snapshot.hairSmoothing==0&&snapshot.mode==1,"default restoration hot-applies");
+    // Legacy INI: bone skirts inherit InterpolateOsage, cloth stays on.
+    require(WritePrivateProfileStringW(L"Physics",L"ClothingInterpolation",nullptr,file)!=0
+        &&WritePrivateProfileStringW(L"Physics",L"InterpolateOsage",L"0",file)!=0
+        &&WritePrivateProfileStringW(L"Physics",L"HairSmoothing",nullptr,file)!=0,"legacy overrides removed in temporary config");
+    readConfig();
+    auto& skirtState=states[skirt.block.data()];auto& clothState=states[cloth.block.data()];
+    require(DivaPhysicsGetControls(&snapshot)&&snapshot.clothingInterpolation==1
+        &&interpolationEnabled(clothState)&&!interpolationEnabled(skirtState),"panel reflects cloth without changing legacy bone skirts");
+    auto draft=snapshot;draft.clothingHz=35;
+    require(WritePrivateProfileStringW(L"Physics",L"HairHz",L"45",file)!=0,"external edit while draft is open");readConfig();
+    require(DivaPhysicsGetControls(&snapshot),"read externally refreshed controls");
+    physics_settings::refreshDraft(draft,snapshot,physics_settings::ClothingHzField);
+    require(draft.hairHz==45&&draft.clothingHz==35,"refresh unedited fields without discarding edits");
+    require(!DivaPhysicsPatchControls(&draft,0)&&!DivaPhysicsPatchControls(&draft,1u<<15),"empty or unknown field masks rejected");
+    require(DivaPhysicsPatchControls(&draft,physics_settings::ClothingHzField),"queue clothing-only update");
+    require(!DivaPhysicsPatchControls(&draft,physics_settings::HairHzField),"second request cannot replace unflushed edit");
+    require(WritePrivateProfileStringW(L"Physics",L"HairHz",L"50",file)!=0,"external edit between submit and OnFrame");OnFrame();
+    require(DivaPhysicsGetControls(&snapshot)&&snapshot.hairHz==50&&snapshot.clothingHz==35&&!snapshot.pending&&!snapshot.lastSaveError,
+        "masked save merges against the current file, not the stale draft");
+    require(GetPrivateProfileIntW(L"Physics",L"ClothingInterpolation",9,file)==9
+        &&GetPrivateProfileIntW(L"Physics",L"HairSmoothing",9,file)==9
+        &&interpolationEnabled(clothState)&&!interpolationEnabled(skirtState),"unrelated save preserves absent keys and legacy interpolation");
+    draft.clothingInterpolation=0;
+    require(DivaPhysicsPatchControls(&draft,physics_settings::ClothingInterpolationField),"explicit clothing interpolation change queued");OnFrame();
+    require(GetPrivateProfileIntW(L"Physics",L"ClothingInterpolation",9,file)==0
+        &&!interpolationEnabled(clothState)&&!interpolationEnabled(skirtState),"explicit edit affects cloth and bone skirts");
     DeleteFileW(file);configPath.clear();
     std::puts("PASS: independent hair/osage-skirt/cloth/body cadence at varied render FPS; group switches, parent inheritance, pause, nested/concurrent delta isolation, display controls, queued API, persistence, bad input/save failure and default restoration");
 }
