@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "physics_core.hpp"
 #include "physics_settings.hpp"
@@ -45,7 +46,7 @@ static std::atomic<int> hairHz{0},clothingHz{0},hairEnabled{1},clothingEnabled{1
 static std::atomic<int> hairInterpolation{-1},hairSmoothing{-1},clothingInterpolation{-1};
 static std::mutex controlsMutex;
 static physics_settings::Controls pendingControls;
-static bool hasPendingControls=false;
+static uint32_t pendingFields=0;
 static uint32_t controlsRevision=0;
 static int controlsSaveError=0;
 static std::atomic<int> translationInputs{0},rigidInputs{0};
@@ -68,7 +69,11 @@ struct State;
 static std::atomic<uint64_t> rootsCaptured{0},rootsChangedLate{0};
 static std::atomic<float> rootLateShiftMax{0};
 static std::atomic<unsigned> lateBudget{12};
-struct RootContext { Block work=nullptr;Mat delta{};unsigned depth=0;State* state=nullptr;bool resampling=false,translation=false,rigid=false;Vec translationDelta{};Mat* nativePrivate=nullptr; };
+struct RootContext {
+    Block work=nullptr;Mat delta{};unsigned depth=0;State* state=nullptr;
+    bool resampling=false,translation=false,rigid=false;Vec translationDelta{};Mat* nativePrivate=nullptr;
+    Block traceWork=nullptr;float tracePeriod=0;
+};
 static thread_local RootContext rootContext;
 static thread_local bool fixedScope=false;
 static thread_local float fixedPeriod=2.f;
@@ -371,7 +376,10 @@ static bool capture(Block b,State& s) {
     }
     return true;
 }
+// Legacy InterpolateOsage affects bone chains only, never native cloth.
+static bool clothInterpolationEnabled() {return clothingInterpolation.load()!=0;}
 static bool interpolationEnabled(const State& s) {
+    if(s.cloth)return clothInterpolationEnabled();
     int value=s.group==physics_settings::Group::Hair?hairInterpolation.load()
         :s.group==physics_settings::Group::Clothing?clothingInterpolation.load():-1;
     return value<0?interpolateOsage.load()!=0:value!=0;
@@ -383,7 +391,7 @@ static bool smoothingEnabled(const State& s) {
 static bool attach(Block b,State& s);
 static bool present(Block b,State& s) {
     if(!s.valid||!sameNodes(b,s))return false;
-    if(s.cloth?clothingInterpolation.load()==0:!interpolationEnabled(s)) {
+    if(!interpolationEnabled(s)) {
         bool ok=attach(b,s);
         // This held display is still restored at the whole-item boundary.
         // Every physical parent must see native simulation matrices next time.
@@ -470,16 +478,17 @@ static bool attach(Block b,State& s) {
 static physics_settings::Group classifyGroup(Block b,bool cloth) {
     using physics_settings::Group;
     if(cloth)return Group::Clothing;
-    Group result=Group::Other;Block seen[16]{};unsigned count=0;
-    for(Block current=b;current&&count<16;) {
+    Group result=Group::Other;std::unordered_set<Block> seen;
+    for(Block current=b;current;) {
         if(!accessible(current+0x10,0x40))break;
-        for(unsigned i=0;i<count;++i)if(seen[i]==current)return Group::Other;
-        seen[count++]=current;
+        if(!seen.insert(current).second)return Group::Other;
+        // An unclassified physical parent owns the body cadence too. Do not
+        // retain a lower child's hair/clothing label in that case.
+        result=Group::Other;
         auto label=at<const char*>(current,0x18);
         if(accessible(label,96)) {
             char text[97]{};std::memcpy(text,label,96);
-            auto candidate=physics_settings::namedGroup(text);
-            if(candidate!=Group::Other)result=candidate;
+            result=physics_settings::namedGroup(text);
         }
         auto parent=at<Block>(current,0x48);
         if(!parent||!accessible(parent+0x10,4))break;
@@ -583,6 +592,8 @@ struct RootScope {
     RootScope(Block b,State& s,bool mainCall=false):old(rootContext) {
         rootContext=RootContext{};
         if(s.bypass)return;
+        // Trace eligibility must not activate RootArgument or change solver inputs.
+        rootContext.traceWork=b+0x68;rootContext.tracePeriod=s.period;
         // Track actual physics input timing even with root resampling disabled.
         // A later expression/animation callback may update this parent again.
         if(captureRoots.load()){rootContext.work=b+0x68;rootContext.state=&s;}
@@ -690,7 +701,7 @@ static void startMotionTrace(uint32_t cookie,int seconds) {
 static void traceMotion(Block work,const Mat* argument,uint32_t phase,float step) {
     // Disabled diagnostics require one atomic load, no timer/memory queries.
     auto end=motionTraceEnd.load();
-    if(!end||work!=rootContext.work)return;
+    if(!end||!work||work!=rootContext.traceWork)return;
     auto now=GetTickCount64();if(now>=end)return;
     Block b=work-0x68;
     MemoryPhase validation;
@@ -715,7 +726,7 @@ static void traceMotion(Block work,const Mat* argument,uint32_t phase,float step
     record.frame=frame.load();record.timeUs=elapsedUs(motionTraceOrigin,timestamp());
     record.block=reinterpret_cast<uintptr_t>(b);record.owner=reinterpret_cast<uintptr_t>(owner);
     record.cookie=DivaPhysicsTraceCookie.load();record.phase=phase;record.step=step;
-    record.period=rootContext.state?rootContext.state->period:60.f/physicsHz.load();
+    record.period=rootContext.tracePeriod;
     record.nodeCount=static_cast<uint32_t>(nodes.count);std::memcpy(record.name,name,sizeof name);
     record.flags=(at<unsigned char>(work,0x1F14)?1u:0u)|(at<unsigned char>(work,0x2A8)?2u:0u)
         |(at<unsigned char>(work,0x1F15)?4u:0u)|(at<unsigned char>(b,0x59)?8u:0u);
@@ -948,30 +959,33 @@ extern "C" __declspec(dllexport) bool DivaPhysicsGetControls(physics_settings::C
     value.hairEnabled=hairEnabled.load();value.clothingEnabled=clothingEnabled.load();
     value.hairInterpolation=hairInterpolation.load()<0?interpolateOsage.load():hairInterpolation.load();
     value.hairSmoothing=hairSmoothing.load()<0?smoothOsage.load():hairSmoothing.load();
-    value.clothingInterpolation=clothingInterpolation.load()<0?interpolateOsage.load():clothingInterpolation.load();
-    value.armed=armed.load()?1:0;value.pending=hasPendingControls?1:0;
+    value.clothingInterpolation=clothInterpolationEnabled()?1:0;
+    value.armed=armed.load()?1:0;value.pending=pendingFields?1:0;
     value.lastSaveError=controlsSaveError;value.revision=controlsRevision;
     *out=value;return true;
 }
-extern "C" __declspec(dllexport) bool DivaPhysicsSetControls(const physics_settings::Controls* in) {
-    if(!in||!physics_settings::valid(*in)||!armed.load())return false;
+extern "C" __declspec(dllexport) bool DivaPhysicsPatchControls(const physics_settings::Controls* in,uint32_t fields) {
+    if(!in||!physics_settings::valid(*in)||!armed.load()||!fields||(fields&~physics_settings::AllFields))return false;
     // ReShade can render on another thread. Queue settings only; OnFrame
     // persists and applies them at the same boundary used for INI reloads.
     std::lock_guard<std::mutex> lock(controlsMutex);
-    pendingControls=*in;hasPendingControls=true;controlsSaveError=0;return true;
+    if(pendingFields)return false; // Never silently replace an unflushed edit.
+    pendingControls=*in;pendingFields=fields;controlsSaveError=0;return true;
+}
+extern "C" __declspec(dllexport) bool DivaPhysicsSetControls(const physics_settings::Controls* in) {
+    return DivaPhysicsPatchControls(in,physics_settings::AllFields);
 }
 static bool flushControlSettings() {
     std::lock_guard<std::mutex> lock(controlsMutex);
-    if(!hasPendingControls)return false;
-    auto settings=pendingControls;hasPendingControls=false;
+    if(!pendingFields)return false;
+    const auto fields=pendingFields;pendingFields=0;
     if(configPath.empty()||GetFileAttributesW(configPath.c_str())==INVALID_FILE_ATTRIBUTES) {
         controlsSaveError=ERROR_FILE_NOT_FOUND;return false;
     }
     struct Setting {const wchar_t* key;int value;};
-    Setting desired[]={{L"Mode",settings.mode},{L"HairHz",settings.hairHz},{L"ClothingHz",settings.clothingHz},
-        {L"HairEnabled",settings.hairEnabled},{L"ClothingEnabled",settings.clothingEnabled},
-        {L"HairInterpolation",settings.hairInterpolation},{L"HairSmoothing",settings.hairSmoothing},
-        {L"ClothingInterpolation",settings.clothingInterpolation}};
+    std::vector<Setting> desired;
+    for(const auto& field:physics_settings::controlFields)
+        if(fields&field.bit)desired.push_back({field.key,pendingControls.*field.member});
     wchar_t section[32768]{};
     DWORD count=GetPrivateProfileSectionW(L"Physics",section,32768,configPath.c_str());
     if(count>=32766){controlsSaveError=ERROR_INSUFFICIENT_BUFFER;return false;}

@@ -29,6 +29,30 @@ inline bool valid(const Controls& s){
         &&flag(s.mode)&&flag(s.hairEnabled)&&flag(s.clothingEnabled)
         &&flag(s.hairInterpolation)&&flag(s.hairSmoothing)&&flag(s.clothingInterpolation);
 }
+// Keep the v1 full-snapshot ABI. The panel uses a separate, masked write so
+// unedited keys (including absent legacy overrides) survive external reloads.
+enum ControlFields : uint32_t {
+    ModeField=1u<<0, HairHzField=1u<<1, ClothingHzField=1u<<2,
+    HairEnabledField=1u<<3, ClothingEnabledField=1u<<4,
+    HairInterpolationField=1u<<5, HairSmoothingField=1u<<6, ClothingInterpolationField=1u<<7,
+    AllFields=(1u<<8)-1
+};
+struct ControlField {uint32_t bit;const wchar_t* key;int32_t Controls::*member;};
+inline constexpr ControlField controlFields[]={
+    {ModeField,L"Mode",&Controls::mode},
+    {HairHzField,L"HairHz",&Controls::hairHz},
+    {ClothingHzField,L"ClothingHz",&Controls::clothingHz},
+    {HairEnabledField,L"HairEnabled",&Controls::hairEnabled},
+    {ClothingEnabledField,L"ClothingEnabled",&Controls::clothingEnabled},
+    {HairInterpolationField,L"HairInterpolation",&Controls::hairInterpolation},
+    {HairSmoothingField,L"HairSmoothing",&Controls::hairSmoothing},
+    {ClothingInterpolationField,L"ClothingInterpolation",&Controls::clothingInterpolation}
+};
+inline void refreshDraft(Controls& draft,const Controls& active,uint32_t edited) {
+    for(const auto& field:controlFields)
+        if(!(edited&field.bit))draft.*field.member=active.*field.member;
+}
+using PatchControls=bool(__cdecl*)(const Controls*,uint32_t);
 using GetControls=bool(__cdecl*)(Controls*);
 using SetControls=bool(__cdecl*)(const Controls*);
 }
