@@ -1,6 +1,6 @@
 # Diva Physics Timing
 
-为 **Hatsune Miku: Project DIVA Mega Mix+** 提供可调的次级物理更新与显示插值，保留游戏高刷新率。当前版本 **0.1.18**，已用 **DMM PR56** 测试。
+为 **Hatsune Miku: Project DIVA Mega Mix+** 提供可调的次级物理更新与显示插值，保留游戏高刷新率。当前发布包 **0.1.18.1**（模组内部版本 0.1.18），已用 **DMM PR56** 测试。
 
 头发与裙子/服装可分别设置 **20–60 Hz**，分别开关修正及显示插值。可选 ReShade 中文面板，修改后直接生效。
 
@@ -10,14 +10,14 @@
 
 ## 安装
 
-1. 完全退出游戏，下载 Release 中的 `DivaPhysicsTiming-0.1.18.zip`，解压到游戏根目录。最终应有 `mods/Diva Physics Timing/DivaPhysicsTiming.dll`。
+1. 完全退出游戏，下载 Release 中的 `DivaPhysicsTiming-0.1.18.1.zip`，解压到游戏根目录。最终应有 `mods/Diva Physics Timing/DivaPhysicsTiming.dll`。
 2. 在 DMM 中勾选 **Diva Physics Timing**，通过 DMM 启动。
 3. 使用面板需要安装支持 addon 的 ReShade；已验证 **ReShade 6.8.0 / addon API 20**。将安装包中的 `DivaPhysicsControls.addon64` 放在游戏 EXE 所在目录，并确保该目录包含在 ReShade 的插件搜索路径中。
 4. 打开 ReShade 覆盖层，进入“插件”，展开 **Diva Physics Controls**。覆盖层按键由自己的 ReShade 设置决定。
 
 面板会查找固定的 `mods/Diva Physics Timing/DivaPhysicsTiming.dll`，请保留此文件夹名称。不装 ReShade 也可直接编辑模组目录内的 `physics.ini`，约 500 ms 重新读取，无需重启。
 
-更新前备份 `physics.ini`。卸载时先在 DMM 取消勾选，退出游戏后删除模组文件夹及可选面板 addon。
+更新时请先备份并保留 `physics.ini` 和 `config.toml`。使用 ReShade 时请同时替换 `DivaPhysicsTiming.dll` 和 `DivaPhysicsControls.addon64`。面板只保存改动过的选项，保留从外部热重载的其他设置。卸载时先在 DMM 取消勾选，退出游戏后删除模组文件夹及可选面板 addon。
 
 ## 调节
 
